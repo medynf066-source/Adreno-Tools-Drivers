@@ -41,23 +41,39 @@ static void tu_kgsl_set_pwr_max(int fd, uint32_t ctx_id) {
 static std::atomic<uint32_t> tu_kgsl_submit_cnt{0};
 """
 
-m_fn = re.search(r'^static\s+\w+\s*\n?kgsl_submitqueue_new\s*\(', src, re.M)
-if not m_fn:
-   sys.exit("[PWR_MAX] FATAL: missed kgsl_submitqueue_new")
-src = src[:m_fn.start()] + HELPER + "\n" + src[m_fn.start():]
-
-m_ctx = re.search(r'(?:safe_)?ioctl\s*\(\s*([^,]+?)\s*,\s*IOCTL_KGSL_DRAWCTXT_CREATE\s*,\s*&(\w+)\s*\)', src, re.S)
-if not m_ctx:
+m_first = re.search(r'(?:safe_)?ioctl\s*\(\s*([^,]+?)\s*,\s*IOCTL_KGSL_DRAWCTXT_CREATE\s*,\s*&(\w+)\s*\)', src, re.S)
+if not m_first:
    sys.exit("[PWR_MAX] FATAL: missed IOCTL_KGSL_DRAWCTXT_CREATE")
-fd_ctx, req_ctx = m_ctx.group(1).strip(), m_ctx.group(2)
-ls = src.rfind("\n", 0, m_ctx.start()) + 1
-ind = re.match(r'[ \t]*', src[ls:]).group(0)
-src = src[:ls] + f"{ind}{req_ctx}.flags |= KGSL_CONTEXT_PWR_CONSTRAINT;\n" + src[ls:]
 
-m_id = re.search(rf'^([ \t]*)([^\n]*=\s*{req_ctx}\.drawctxt_id\s*;)', src, re.M)
-if not m_id:
+depth = 0
+inc_end = 0
+for m in re.finditer(r'^[^\n]*\n', src[:m_first.start()], re.M):
+   line = m.group(0).lstrip()
+   if re.match(r'#\s*if', line):
+      depth += 1
+   elif re.match(r'#\s*endif', line):
+      depth = max(0, depth - 1)
+   elif depth == 0 and re.match(r'#\s*include\b', line):
+      inc_end = m.end()
+if not inc_end:
+   sys.exit("[PWR_MAX] FATAL: missed top-level #include")
+src = src[:inc_end] + HELPER + "\n" + src[inc_end:]
+
+ctxs = list(re.finditer(r'(?:safe_)?ioctl\s*\(\s*([^,]+?)\s*,\s*IOCTL_KGSL_DRAWCTXT_CREATE\s*,\s*&(\w+)\s*\)', src, re.S))
+id_hits = 0
+for m_ctx in reversed(ctxs):
+   fd_ctx, req_ctx = m_ctx.group(1).strip(), m_ctx.group(2)
+   window = src[m_ctx.end():m_ctx.end() + 800]
+   m_id = re.search(rf'^([ \t]*)([^\n]*=\s*{req_ctx}\.drawctxt_id\s*;)', window, re.M)
+   if m_id:
+      pos = m_ctx.end() + m_id.start()
+      src = src[:pos] + f"{m_id.group(1)}tu_kgsl_set_pwr_max({fd_ctx}, {req_ctx}.drawctxt_id);\n" + src[pos:]
+      id_hits += 1
+   ls = src.rfind("\n", 0, m_ctx.start()) + 1
+   ind = re.match(r'[ \t]*', src[ls:]).group(0)
+   src = src[:ls] + f"{ind}{req_ctx}.flags |= KGSL_CONTEXT_PWR_CONSTRAINT;\n" + src[ls:]
+if not id_hits:
    sys.exit("[PWR_MAX] FATAL: missed drawctxt_id assignment")
-src = src[:m_id.start()] + f"{m_id.group(1)}tu_kgsl_set_pwr_max({fd_ctx}, {req_ctx}.drawctxt_id);\n" + src[m_id.start():]
 
 cmds = list(re.finditer(r'(?:safe_)?ioctl\s*\(\s*([^,]+?)\s*,\s*IOCTL_KGSL_GPU_COMMAND\s*,\s*&(\w+)\s*\)', src, re.S))
 if not cmds:
@@ -74,4 +90,4 @@ for m in reversed(cmds):
    src = src[:ls] + patch + src[ls:]
 
 p.write_text(src)
-print(f"[PWR_MAX] tu_knl_kgsl.cc patched cleanly ({len(cmds)} submit site(s))")
+print(f"[PWR_MAX] tu_knl_kgsl.cc patched cleanly ({len(ctxs)} ctx, {len(cmds)} submit site(s))")
