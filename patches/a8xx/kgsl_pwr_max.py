@@ -6,6 +6,7 @@ src = p.read_text()
 
 HELPER = """
 #include <atomic>
+#include <stdlib.h>
 #include <stdint.h>
 #include <time.h>
 #include <sys/ioctl.h>
@@ -21,6 +22,18 @@ HELPER = """
 #ifndef IOCTL_KGSL_SETPROPERTY
 #define IOCTL_KGSL_SETPROPERTY _IOW(KGSL_IOC_TYPE, 0x32, struct kgsl_device_getproperty)
 #endif
+
+static inline bool tu_kgsl_pwr_max_enabled(void) {
+   static std::atomic<int> cached{-1};
+   int c = cached.load(std::memory_order_relaxed);
+   if (c == -1) {
+      const char *v = getenv("TU_PWR_MAX");
+      const char *no = getenv("TU_NO_PWR_MAX");
+      c = ((v && v[0] == '0') || (no && no[0] == '1')) ? 0 : 1;
+      cached.store(c, std::memory_order_relaxed);
+   }
+   return c == 1;
+}
 
 struct tu_kgsl_pwrlevel { unsigned int level; };
 struct tu_kgsl_constraint {
@@ -81,11 +94,11 @@ for m_ctx in reversed(ctxs):
    m_id = re.search(rf'^([ \t]*)([^\n]*=\s*{req_ctx}\.drawctxt_id\s*;)', window, re.M)
    if m_id:
       pos = m_ctx.end() + m_id.start()
-      src = src[:pos] + f"{m_id.group(1)}tu_kgsl_set_pwr_max({fd_ctx}, {req_ctx}.drawctxt_id);\n" + src[pos:]
+      src = src[:pos] + f"{m_id.group(1)}if (tu_kgsl_pwr_max_enabled()) tu_kgsl_set_pwr_max({fd_ctx}, {req_ctx}.drawctxt_id);\n" + src[pos:]
       id_hits += 1
    ls = src.rfind("\n", 0, m_ctx.start()) + 1
    ind = re.match(r'[ \t]*', src[ls:]).group(0)
-   src = src[:ls] + f"{ind}{req_ctx}.flags |= KGSL_CONTEXT_PWR_CONSTRAINT;\n" + src[ls:]
+   src = src[:ls] + f"{ind}if (tu_kgsl_pwr_max_enabled()) {req_ctx}.flags |= KGSL_CONTEXT_PWR_CONSTRAINT;\n" + src[ls:]
 if not id_hits:
    sys.exit("[PWR_MAX] FATAL: missed drawctxt_id assignment")
 
@@ -97,7 +110,7 @@ for m in reversed(cmds):
    ls = src.rfind("\n", 0, m.start()) + 1
    ind = re.match(r'[ \t]*', src[ls:]).group(0)
    patch = (
-      f"{ind}if (!({req_cmd}.flags & 0x00000400)) {{\n"
+      f"{ind}if (tu_kgsl_pwr_max_enabled() && !({req_cmd}.flags & 0x00000400)) {{\n"
       f"{ind}   {req_cmd}.flags |= KGSL_CMDBATCH_PWR_CONSTRAINT;\n"
       f"{ind}   tu_kgsl_refresh_pwr_max({fd_cmd}, {req_cmd}.context_id);\n"
       f"{ind}}}\n"
