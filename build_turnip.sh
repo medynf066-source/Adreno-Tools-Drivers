@@ -124,8 +124,10 @@ apply_a8xx_patches() {
             apply_patch "a8xx/mesh-and-compute/$(basename "$patch_file")"
         done
         apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
-        python3 -B "$REPO_ROOT/patches/a8xx/kgsl_pwr_max.py"
     fi
+
+    # Apply toggleable PWR_MAX lock to both normal a8xx and a8xx-patched
+    python3 -B "$REPO_ROOT/patches/a8xx/kgsl_pwr_max.py"
 
     python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"
     for script in a8xx/apply_a8xx_cat4_rpt.py a8xx/a8xx_resolve_cr_cntl.py \
