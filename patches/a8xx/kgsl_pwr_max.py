@@ -6,12 +6,14 @@ src = p.read_text()
 
 HELPER = """
 #include <atomic>
+#include <stdint.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #ifndef KGSL_CONTEXT_PWR_CONSTRAINT
-#define KGSL_CONTEXT_PWR_CONSTRAINT 0x00010000
+#define KGSL_CONTEXT_PWR_CONSTRAINT 0x00000800
 #endif
 #ifndef KGSL_CMDBATCH_PWR_CONSTRAINT
-#define KGSL_CMDBATCH_PWR_CONSTRAINT 0x00000400
+#define KGSL_CMDBATCH_PWR_CONSTRAINT 0x00000800
 #endif
 #ifndef KGSL_PROP_PWR_CONSTRAINT
 #define KGSL_PROP_PWR_CONSTRAINT 0x00000012
@@ -30,7 +32,7 @@ struct tu_kgsl_constraint {
 
 static void tu_kgsl_set_pwr_max(int fd, uint32_t ctx_id) {
    struct tu_kgsl_pwrlevel pwr = { 1 /* KGSL_CONSTRAINT_PWR_MAX */ };
-   struct tu_kgsl_constraint c = { 1 /* PWRLEVEL */, ctx_id, &pwr, sizeof(pwr) };
+   struct tu_kgsl_constraint c = { 1 /* KGSL_CONSTRAINT_PWRLEVEL */, ctx_id, &pwr, sizeof(pwr) };
    struct kgsl_device_getproperty prop = {
       .type = KGSL_PROP_PWR_CONSTRAINT,
       .value = &c,
@@ -38,7 +40,19 @@ static void tu_kgsl_set_pwr_max(int fd, uint32_t ctx_id) {
    };
    ioctl(fd, IOCTL_KGSL_SETPROPERTY, &prop);
 }
-static std::atomic<uint32_t> tu_kgsl_submit_cnt{0};
+
+static std::atomic<int64_t> tu_kgsl_last_pwr_ns{0};
+
+static inline void tu_kgsl_refresh_pwr_max(int fd, uint32_t ctx_id) {
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+   int64_t prev_ns = tu_kgsl_last_pwr_ns.load(std::memory_order_relaxed);
+   if (now_ns - prev_ns >= 40000000LL) {
+      if (tu_kgsl_last_pwr_ns.compare_exchange_strong(prev_ns, now_ns, std::memory_order_relaxed))
+         tu_kgsl_set_pwr_max(fd, ctx_id);
+   }
+}
 """
 
 m_first = re.search(r'(?:safe_)?ioctl\s*\(\s*([^,]+?)\s*,\s*IOCTL_KGSL_DRAWCTXT_CREATE\s*,\s*&(\w+)\s*\)', src, re.S)
@@ -83,9 +97,10 @@ for m in reversed(cmds):
    ls = src.rfind("\n", 0, m.start()) + 1
    ind = re.match(r'[ \t]*', src[ls:]).group(0)
    patch = (
-      f"{ind}{req_cmd}.flags |= KGSL_CMDBATCH_PWR_CONSTRAINT;\n"
-      f"{ind}if ((tu_kgsl_submit_cnt.fetch_add(1, std::memory_order_relaxed) % 1000) == 0)\n"
-      f"{ind}   tu_kgsl_set_pwr_max({fd_cmd}, {req_cmd}.context_id);\n"
+      f"{ind}if (!({req_cmd}.flags & 0x00000400)) {{\n"
+      f"{ind}   {req_cmd}.flags |= KGSL_CMDBATCH_PWR_CONSTRAINT;\n"
+      f"{ind}   tu_kgsl_refresh_pwr_max({fd_cmd}, {req_cmd}.context_id);\n"
+      f"{ind}}}\n"
    )
    src = src[:ls] + patch + src[ls:]
 
