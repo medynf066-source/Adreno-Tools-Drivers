@@ -44,11 +44,35 @@ prepare_workdir() {
     if [ -n "$MESA_COMMIT" ]; then
         log "Buscando Mesa fixado em $MESA_COMMIT..."
         git -C "$WORKDIR/mesa" fetch -q --depth=1 origin "$MESA_COMMIT"
+        git -C "$WORKDIR/mesa" checkout -q --detach FETCH_HEAD
     else
-        log "Buscando Mesa main..."
-        git -C "$WORKDIR/mesa" fetch -q --depth=1 origin refs/heads/main
+        log "Buscando commit compatível do Mesa main..."
+        git -C "$WORKDIR/mesa" fetch -q --depth=400 origin refs/heads/main
+        local found="" c p ok
+        for c in $(git -C "$WORKDIR/mesa" rev-list --first-parent FETCH_HEAD); do
+            git -C "$WORKDIR/mesa" checkout -q -f --detach "$c"
+            ok=1
+            for p in \
+                "$REPO_ROOT/patches/a6xx/0002-kgsl-context-recovery.patch" \
+                "$REPO_ROOT/patches/common/tu-vauzi-mutable-ubwc.patch" \
+                "$REPO_ROOT/patches/a8xx/0001-device-compatibility.patch" \
+                "$REPO_ROOT"/patches/a8xx/mesh-and-compute/*.patch \
+                "$REPO_ROOT/patches/a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch"; do
+                if ! git -C "$WORKDIR/mesa" apply "$p" 2>/dev/null; then
+                    ok=0
+                    break
+                fi
+            done
+            git -C "$WORKDIR/mesa" reset -q --hard "$c"
+            git -C "$WORKDIR/mesa" clean -q -fd
+            if [ "$ok" -eq 1 ]; then
+                found="$c"
+                break
+            fi
+        done
+        [ -n "$found" ] || die "Nenhum commit compatível do Mesa encontrado nos últimos 400 commits"
+        log "Mesa compatível encontrado: $found"
     fi
-    git -C "$WORKDIR/mesa" checkout -q --detach FETCH_HEAD
 }
 
 apply_patch() {
